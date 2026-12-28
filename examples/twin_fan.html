@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lyapendulum — Twin Fan</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #05060f; color: #e8eaf6;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header { padding: 18px 22px 6px; }
+  h1 { margin: 0; font-size: 26px; letter-spacing: .4px; }
+  h1 .lambda { color: #22d3ee; }
+  p.sub { margin: 6px 0 0; color: #9aa3c7; max-width: 760px; line-height: 1.5; }
+  main { display: flex; flex-wrap: wrap; gap: 16px; padding: 14px 22px 22px; }
+  .stage { flex: 1 1 560px; min-width: 300px; }
+  .side { flex: 0 1 340px; min-width: 280px; display: flex; flex-direction: column; gap: 14px; }
+  canvas {
+    width: 100%; display: block; border-radius: 14px;
+    background: radial-gradient(120% 120% at 50% 0%, #0b0e24 0%, #05060f 70%);
+    border: 1px solid #1c2145;
+  }
+  .card {
+    background: #0a0d20; border: 1px solid #1c2145; border-radius: 14px; padding: 14px 16px;
+  }
+  .card h2 { margin: 0 0 8px; font-size: 14px; text-transform: uppercase; letter-spacing: 1.2px; color: #9aa3c7; }
+  .readout { display: flex; justify-content: space-between; padding: 3px 0; font-variant-numeric: tabular-nums; }
+  .readout b { color: #fff; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; }
+  button {
+    background: #141936; color: #e8eaf6; border: 1px solid #2a3168;
+    border-radius: 999px; padding: 8px 16px; font-size: 14px; cursor: pointer;
+  }
+  button:hover { background: #1b2150; }
+  label { display: block; margin: 10px 0 4px; color: #9aa3c7; font-size: 13px; }
+  input[type=range] { width: 100%; accent-color: #22d3ee; }
+  .note { color: #7c84ad; font-size: 13px; line-height: 1.55; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Lyapendulum <span class="lambda">λ₁ = 0.94 ± 0.02 s⁻¹</span></h1>
+  <p class="sub">
+    <span id="subtitle">64 double pendulums, each differing from its neighbour
+    by a millionth of a radian.</span> Released from rest at θ₁ = 120°,
+    θ₂ = −10°, they move as one
+    bundle — then the fan opens. That opening rate is the largest Lyapunov
+    exponent, measured with the validated QR spectrum in this repository.
+  </p>
+</header>
+<main>
+  <div class="stage"><canvas id="scene" width="900" height="760"></canvas></div>
+  <div class="side">
+    <div class="card">
+      <h2>Separation</h2>
+      <canvas id="chart" width="640" height="360"></canvas>
+      <div class="readout"><span>time</span><b id="t">0.0 s</b></div>
+      <div class="readout"><span>max separation δ</span><b id="sep">0</b></div>
+      <div class="readout"><span>predicted δ₀·e<sup>λ₁t</sup></span><b id="pred">0</b></div>
+    </div>
+    <div class="card">
+      <h2>Controls</h2>
+      <div class="controls">
+        <button id="pause">Pause</button>
+        <button id="restart">Restart</button>
+        <button id="trails">Trails: on</button>
+      </div>
+      <label>Twins: <span id="nLabel">64</span></label>
+      <input id="nTwins" type="range" min="2" max="128" step="1" value="64">
+      <label>Initial offset ε (rad): 10<sup id="epsLabel">−6</sup></label>
+      <input id="eps" type="range" min="-8" max="-2" step="0.5" value="-6">
+      <label>Speed: <span id="speedLabel">1.0×</span></label>
+      <input id="speed" type="range" min="0.2" max="3" step="0.1" value="1">
+    </div>
+    <div class="card note">
+      The pendulum is planar; the slight perspective is only a viewing angle,
+      not 3D physics. Integration here is fixed-step RK4 for display. The
+      dashed line is the long-run average growth rate, not a moment-by-moment
+      prediction; early growth on this orbit runs a little faster. The
+      published exponent comes from the DOP853 Benettin QR calculation with
+      batch-means and block-bootstrap uncertainty — see the README.
+    </div>
+  </div>
+</main>
+<script>
+"use strict";
+// Equal masses and lengths, matching the reference orbit in the README.
+const P = { m1: 1, m2: 1, l1: 1, l2: 1, g: 9.81 };
+const LAMBDA1 = 0.94;
+
+function deriv(t1, t2, w1, w2, out) {
+  const d = t1 - t2, sd = Math.sin(d), cd = Math.cos(d);
+  const k = P.m2 * P.l1 * P.l2;
+  const a = (P.m1 + P.m2) * P.l1 * P.l1;
+  const b = P.m2 * P.l2 * P.l2;
+  const coupling = k * cd;
+  const det = a * b - coupling * coupling;
+  const f1 = -k * sd * w2 * w2 - (P.m1 + P.m2) * P.g * P.l1 * Math.sin(t1);
+  const f2 =  k * sd * w1 * w1 - P.m2 * P.g * P.l2 * Math.sin(t2);
+  out[0] = w1; out[1] = w2;
+  out[2] = (b * f1 - coupling * f2) / det;
+  out[3] = (a * f2 - coupling * f1) / det;
+}
+
+const _k1 = [0,0,0,0], _k2 = [0,0,0,0], _k3 = [0,0,0,0], _k4 = [0,0,0,0];
+function rk4(s, h) {
+  deriv(s[0], s[1], s[2], s[3], _k1);
+  deriv(s[0]+0.5*h*_k1[0], s[1]+0.5*h*_k1[1], s[2]+0.5*h*_k1[2], s[3]+0.5*h*_k1[3], _k2);
+  deriv(s[0]+0.5*h*_k2[0], s[1]+0.5*h*_k2[1], s[2]+0.5*h*_k2[2], s[3]+0.5*h*_k2[3], _k3);
+  deriv(s[0]+h*_k3[0], s[1]+h*_k3[1], s[2]+h*_k3[2], s[3]+h*_k3[3], _k4);
+  for (let i = 0; i < 4; i++) {
+    s[i] += h * (_k1[i] + 2*_k2[i] + 2*_k3[i] + _k4[i]) / 6;
+  }
+  return s;
+}
+
+function positions(s) {
+  const x1 = P.l1 * Math.sin(s[0]), y1 = -P.l1 * Math.cos(s[0]);
+  const x2 = x1 + P.l2 * Math.sin(s[1]), y2 = y1 - P.l2 * Math.cos(s[1]);
+  return [[0, 0], [x1, y1], [x2, y2]];
+}
+
+function colour(i, n, alpha) {
+  const hue = 190 + 140 * (n === 1 ? 0 : i / (n - 1)); // cyan -> magenta
+  return `hsla(${hue}, 100%, 65%, ${alpha})`;
+}
+
+const scene = document.getElementById("scene");
+const sctx = scene.getContext("2d");
+const chart = document.getElementById("chart");
+const cctx = chart.getContext("2d");
+
+let twins = [], trails = [], time = 0, history = [];
+let running = true, showTrails = true, lastStamp = null;
+
+function reset() {
+  const n = Number(document.getElementById("nTwins").value);
+  const eps = Math.pow(10, Number(document.getElementById("eps").value));
+  const base = [120 * Math.PI / 180, -10 * Math.PI / 180, 0, 0];
+  twins = []; trails = []; history = []; time = 0;
+  for (let i = 0; i < n; i++) {
+    const s = base.slice();
+    s[1] += (i - (n - 1) / 2) * eps;
+    twins.push(s);
+    trails.push([]);
+  }
+  document.getElementById("nLabel").textContent = n;
+  document.getElementById("subtitle").textContent =
+    n + " double pendulums, each differing from its neighbour by " +
+    eps.toExponential(0) + " rad.";
+  document.getElementById("epsLabel").textContent =
+    Number(document.getElementById("eps").value).toString().replace("-", "−");
+}
+
+function separation() {
+  // Largest phase-space distance from the first twin, angles wrapped.
+  const ref = twins[0];
+  let worst = 0;
+  for (const s of twins) {
+    let sum = 0;
+    for (let i = 0; i < 2; i++) {
+      let d = s[i] - ref[i];
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      sum += d * d;
+    }
+    sum += (s[2] - ref[2]) ** 2 + (s[3] - ref[3]) ** 2;
+    worst = Math.max(worst, Math.sqrt(sum));
+  }
+  return worst;
+}
+
+function drawScene() {
+  const W = scene.width, H = scene.height;
+  sctx.fillStyle = showTrails ? "rgba(5, 6, 15, 0.32)" : "#05060f";
+  sctx.fillRect(0, 0, W, H);
+  const scale = Math.min(W, H) / 4.6;
+  const cx = W / 2, cy = H * 0.42;
+  // Slight viewing tilt: compress y a little.
+  const project = ([x, y]) => [cx + x * scale, cy - y * scale * 0.96];
+
+  const n = twins.length;
+  for (let i = 0; i < n; i++) {
+    const pts = positions(twins[i]).map(project);
+    if (showTrails) {
+      const trail = trails[i];
+      trail.push(pts[2]);
+      if (trail.length > 90) trail.shift();
+      sctx.beginPath();
+      trail.forEach(([x, y], j) => j ? sctx.lineTo(x, y) : sctx.moveTo(x, y));
+      sctx.strokeStyle = colour(i, n, 0.35);
+      sctx.lineWidth = 2;
+      sctx.shadowColor = colour(i, n, 0.9);
+      sctx.shadowBlur = 4;
+      sctx.stroke();
+    }
+    sctx.shadowBlur = 0;
+    sctx.beginPath();
+    sctx.moveTo(...pts[0]); sctx.lineTo(...pts[1]); sctx.lineTo(...pts[2]);
+    sctx.strokeStyle = colour(i, n, 0.55);
+    sctx.lineWidth = 1.6;
+    sctx.stroke();
+    for (const j of [1, 2]) {
+      sctx.beginPath();
+      sctx.arc(pts[j][0], pts[j][1], j === 2 ? 5 : 4, 0, 2 * Math.PI);
+      sctx.fillStyle = colour(i, n, 0.95);
+      sctx.shadowColor = colour(i, n, 1);
+      sctx.shadowBlur = 8;
+      sctx.fill();
+    }
+    sctx.shadowBlur = 0;
+  }
+  sctx.beginPath();
+  sctx.arc(cx, cy, 5, 0, 2 * Math.PI);
+  sctx.fillStyle = "#e8eaf6";
+  sctx.fill();
+}
+
+function drawChart() {
+  const W = chart.width, H = chart.height;
+  cctx.clearRect(0, 0, W, H);
+  cctx.strokeStyle = "#232a5c";
+  cctx.strokeRect(48, 14, W - 64, H - 52);
+  cctx.fillStyle = "#9aa3c7";
+  cctx.font = "20px ui-sans-serif, system-ui";
+  cctx.fillText("log₁₀ δ", 48, 12);
+  cctx.font = "16px ui-sans-serif, system-ui";
+  for (const v of [-6, -3, 0, 1]) {
+    const y = 14 + (H - 52) * (1.5 - v) / 9.5;
+    cctx.fillText(String(v), 22, y + 5);
+  }
+  for (const t of [0, 10, 20, 30]) {
+    const x = 48 + (W - 64) * t / 30;
+    cctx.fillText(String(t), x - 6, H - 20);
+  }
+  cctx.fillText("t (s)", W - 58, H - 8);
+  if (history.length < 2) return;
+  const tMax = 30; // fixed window: the growth story lives in the first seconds
+  const yMin = -8, yMax = 1.5;
+  const X = t => 48 + (W - 64) * t / tMax;
+  const Y = v => 14 + (H - 52) * (yMax - v) / (yMax - yMin);
+  // Predicted exponential from the measured exponent.
+  const eps = Math.pow(10, Number(document.getElementById("eps").value));
+  const n = twins.length;
+  const delta0 = Math.max(eps * (n - 1), 1e-12);
+  cctx.beginPath();
+  for (let t = 0; t <= tMax; t += tMax / 100) {
+    const v = Math.log10(delta0) + LAMBDA1 * t / Math.LN10;
+    if (v > yMax) break;
+    t === 0 ? cctx.moveTo(X(t), Y(v)) : cctx.lineTo(X(t), Y(v));
+  }
+  cctx.strokeStyle = "rgba(240, 171, 252, 0.8)";
+  cctx.setLineDash([6, 5]);
+  cctx.lineWidth = 2;
+  cctx.stroke();
+  cctx.setLineDash([]);
+  cctx.save();
+  cctx.beginPath();
+  cctx.rect(48, 14, W - 64, H - 52);
+  cctx.clip();
+  cctx.beginPath();
+  history.forEach(([t, d], i) => {
+    const v = Math.max(yMin, Math.log10(Math.max(d, 1e-12)));
+    i ? cctx.lineTo(X(t), Y(v)) : cctx.moveTo(X(t), Y(v));
+  });
+  cctx.strokeStyle = "#22d3ee";
+  cctx.lineWidth = 2.5;
+  cctx.stroke();
+  cctx.restore();
+}
+
+function updateReadouts() {
+  const sep = separation();
+  const eps = Math.pow(10, Number(document.getElementById("eps").value));
+  const delta0 = eps * Math.max(twins.length - 1, 1);
+  document.getElementById("t").textContent = time.toFixed(1) + " s";
+  document.getElementById("sep").textContent = sep.toExponential(2);
+  const predicted = delta0 * Math.exp(LAMBDA1 * time);
+  document.getElementById("pred").textContent =
+    predicted > 20 ? "saturated" : predicted.toExponential(2);
+}
+
+function drawOnce() {
+  // One still frame, for use while paused after a control changes.
+  drawScene();
+  drawChart();
+  updateReadouts();
+}
+
+function frame(stamp) {
+  if (lastStamp === null) lastStamp = stamp;
+  const elapsed = Math.min((stamp - lastStamp) / 1000, 0.05);
+  lastStamp = stamp;
+  if (running) {
+    const speed = Number(document.getElementById("speed").value);
+    const h = 0.001;
+    let steps = Math.round(elapsed * speed / h);
+    steps = Math.min(steps, 120);
+    for (let k = 0; k < steps; k++) {
+      for (const s of twins) rk4(s, h);
+      time += h;
+    }
+    if (time <= 30) history.push([time, separation()]);
+    updateReadouts();
+  }
+  if (running) {
+    drawScene();
+    drawChart();
+  }
+  requestAnimationFrame(frame);
+}
+
+document.getElementById("pause").onclick = e => {
+  running = !running;
+  e.target.textContent = running ? "Pause" : "Play";
+};
+document.getElementById("restart").onclick = () => {
+  sctx.fillStyle = "#05060f";
+  sctx.fillRect(0, 0, scene.width, scene.height);
+  reset();
+  drawOnce();
+};
+document.getElementById("trails").onclick = e => {
+  showTrails = !showTrails;
+  trails = twins.map(() => []);
+  e.target.textContent = "Trails: " + (showTrails ? "on" : "off");
+  if (!running) drawOnce();
+};
+for (const id of ["nTwins", "eps"]) {
+  document.getElementById(id).oninput = () => {
+    sctx.fillStyle = "#05060f";
+    sctx.fillRect(0, 0, scene.width, scene.height);
+    reset();
+    drawOnce();
+  };
+}
+document.getElementById("speed").oninput = e => {
+  document.getElementById("speedLabel").textContent =
+    Number(e.target.value).toFixed(1) + "×";
+};
+
+reset();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
